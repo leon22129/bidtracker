@@ -11,6 +11,10 @@ import { ProfileAiSettingsModal } from '@/components/profile-ai-settings-modal';
 
 type WorkspaceFilter = 'active' | 'archived' | 'all';
 
+function profileDisplayName(workspace: Workspace): string {
+  return workspace.profile?.name?.trim() || workspace.name;
+}
+
 export default function WorkspacesPage() {
   const { user } = useAuth();
   const toast = useToast();
@@ -72,7 +76,7 @@ export default function WorkspacesPage() {
         bidder.total += item.count;
         bidder.profiles.push({
           id: workspace.id,
-          name: workspace.profile?.name || workspace.name,
+          name: profileDisplayName(workspace),
           count: item.count,
         });
         bidders.set(item.user_id, bidder);
@@ -137,14 +141,15 @@ export default function WorkspacesPage() {
   }
 
   async function removeWorkspace(w: Workspace) {
+    const name = profileDisplayName(w);
     const confirmed = window.confirm(
-      `Delete "${w.name}" and all ${w.application_count.toLocaleString()} of its applications?\n\n` +
+      `Delete "${name}" and all ${w.application_count.toLocaleString()} of its applications?\n\n` +
         'This cannot be undone.',
     );
     if (!confirmed) return;
     try {
       const res = await api.deleteWorkspace(w.id);
-      toast.success(`Deleted "${w.name}" (${res.deleted_applications} applications)`);
+      toast.success(`Deleted "${name}" (${res.deleted_applications} applications)`);
       await load();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Could not delete workspace');
@@ -324,7 +329,7 @@ export default function WorkspacesPage() {
                     href={`/workspaces/${w.id}`}
                     className="block truncate text-sm font-medium hover:underline"
                   >
-                    {w.name}
+                    {profileDisplayName(w)}
                   </Link>
                   <p className="mt-0.5 text-2xs text-gray-500 dark:text-gray-400">
                     Owner: {w.owner.username}
@@ -456,7 +461,7 @@ export default function WorkspacesPage() {
         <ProfileModal workspace={editingProfile} onClose={() => setEditingProfile(null)} onChanged={load} />
       )}
       {editingAiProfile && canEditProfiles && (
-        <ProfileAiSettingsModal key={editingAiProfile.id} workspaceId={editingAiProfile.id} name={editingAiProfile.name}
+        <ProfileAiSettingsModal key={editingAiProfile.id} workspaceId={editingAiProfile.id} name={profileDisplayName(editingAiProfile)}
           onClose={() => setEditingAiProfile(null)} />
       )}
       {viewingProfile && (
@@ -789,7 +794,7 @@ function ManagerAssignmentModal({
   return (
     <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/30 p-4">
       <div className="card w-full max-w-md p-5">
-        <h2 className="text-sm font-semibold">Assign manager — {workspace.profile?.name ?? workspace.name}</h2>
+        <h2 className="text-sm font-semibold">Assign manager — {profileDisplayName(workspace)}</h2>
         <p className="mt-1 text-2xs text-gray-500 dark:text-gray-400">
           The selected manager can view this profile and assign it to one of their bidders.
         </p>
@@ -861,7 +866,7 @@ function BidderAssignmentModal({
   return (
     <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/30 p-4">
       <div className="card w-full max-w-md p-5">
-        <h2 className="text-sm font-semibold">Choose assignee — {workspace.profile?.name ?? workspace.name}</h2>
+        <h2 className="text-sm font-semibold">Choose assignee — {profileDisplayName(workspace)}</h2>
         <p className="mt-1 text-2xs text-gray-500 dark:text-gray-400">
           Work on this profile yourself or assign it to an active bidder allocated to you.
         </p>

@@ -36,6 +36,39 @@ describe('AnalyticsService conversion', () => {
   });
 });
 
+describe('AnalyticsService interviews by workspace', () => {
+  it('uses the editable profile name for workspace labels', async () => {
+    const prisma = {
+      jobApplication: {
+        groupBy: jest.fn().mockResolvedValue([
+          { workspace_id: 'workspace-1', _count: { _all: 3 } },
+        ]),
+      },
+      workspace: {
+        findMany: jest.fn().mockResolvedValue([
+          {
+            id: 'workspace-1',
+            name: 'Original Workspace',
+            owner: { username: 'bidder' },
+            resumeProfile: { name: 'Updated Profile' },
+          },
+        ]),
+      },
+    };
+    const service = new AnalyticsService(prisma as never);
+
+    await expect(service.interviewsByWorkspace()).resolves.toMatchObject([
+      { workspace_id: 'workspace-1', workspace_name: 'Updated Profile', interviews: 3 },
+    ]);
+    expect(prisma.workspace.findMany).toHaveBeenCalledWith({
+      include: {
+        owner: { select: { username: true } },
+        resumeProfile: { select: { name: true } },
+      },
+    });
+  });
+});
+
 describe('AnalyticsService upcoming interviews', () => {
   it('returns only future interviews in ascending order and keeps workspace scope', async () => {
     const prisma = { jobApplication: { findMany: jest.fn().mockResolvedValue([]) } };

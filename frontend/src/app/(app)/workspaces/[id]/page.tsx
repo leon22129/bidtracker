@@ -24,6 +24,10 @@ interface SelectedApplication {
   index: number;
 }
 
+function profileDisplayName(workspace: Workspace): string {
+  return workspace.profile?.name?.trim() || workspace.name;
+}
+
 /**
  * The workspace grid page — the app's primary screen.
  *
@@ -309,6 +313,8 @@ export default function WorkspaceTablePage() {
     return <p className="px-4 py-6 text-sm text-gray-500 dark:text-gray-400">Loading workspace…</p>;
   }
 
+  const workspaceDisplayName = profileDisplayName(workspace);
+
   return (
     <div
       className="flex h-full min-h-0 flex-col"
@@ -326,7 +332,7 @@ export default function WorkspaceTablePage() {
     >
       <TableToolbar
         workspaceId={workspaceId}
-        workspaceName={workspace.name}
+        workspaceName={workspaceDisplayName}
         ownerUsername={workspace.owner.username}
         user={user}
         filters={filters}

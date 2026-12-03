@@ -55,7 +55,10 @@ export class AnalyticsService {
     });
 
     const workspaces = await this.prisma.workspace.findMany({
-      include: { owner: { select: { username: true } } },
+      include: {
+        owner: { select: { username: true } },
+        resumeProfile: { select: { name: true } },
+      },
     });
     const byId = new Map(workspaces.map((w) => [w.id, w]));
 
@@ -64,7 +67,7 @@ export class AnalyticsService {
         const workspace = byId.get(g.workspace_id);
         return {
           workspace_id: g.workspace_id,
-          workspace_name: workspace?.name ?? '(deleted)',
+          workspace_name: workspace?.resumeProfile?.name ?? workspace?.name ?? '(deleted)',
           owner_username: workspace?.owner.username ?? '—',
           interviews: g._count._all,
         };

@@ -9,6 +9,10 @@ import type { AnalyticsOverview, Workspace } from '@/lib/types';
 import { PipelinePill } from '@/components/ui/status-pill';
 import { useToast } from '@/components/ui/toast';
 
+function profileDisplayName(workspace: Workspace): string {
+  return workspace.profile?.name?.trim() || workspace.name;
+}
+
 /**
  * Recruiting analytics — admin only.
  *
@@ -81,7 +85,7 @@ export default function AnalyticsPage() {
             <select id="a-ws" className="input w-48 py-1 text-xs" value={workspaceId} onChange={(e) => setWorkspaceId(e.target.value)}>
               <option value="">All workspaces</option>
               {workspaces.map((w) => (
-                <option key={w.id} value={w.id}>{w.name}</option>
+                <option key={w.id} value={w.id}>{profileDisplayName(w)}</option>
               ))}
             </select>
           </div>
