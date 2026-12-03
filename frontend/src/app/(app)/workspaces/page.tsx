@@ -15,6 +15,14 @@ function profileDisplayName(workspace: Workspace): string {
   return workspace.profile?.name?.trim() || workspace.name;
 }
 
+function assignedManagers(workspace: Workspace) {
+  return (workspace.assignees ?? []).filter((user) => user.role === 'bidder_manager');
+}
+
+function assignedBidders(workspace: Workspace) {
+  return (workspace.assignees ?? []).filter((user) => user.role === 'bidder');
+}
+
 export default function WorkspacesPage() {
   const { user } = useAuth();
   const toast = useToast();
@@ -48,8 +56,8 @@ export default function WorkspacesPage() {
         || (workspaceFilter === 'archived' ? workspace.is_archived : !workspace.is_archived))
       && (selectedManagerId === 'all'
         || (selectedManagerId === 'unassigned'
-          ? !workspace.manager_user_id
-          : workspace.manager_user_id === selectedManagerId))
+          ? assignedManagers(workspace).length === 0
+          : assignedManagers(workspace).some((manager) => manager.id === selectedManagerId)))
     )),
     [selectedManagerId, workspaceFilter, workspaces],
   );
@@ -332,11 +340,18 @@ export default function WorkspacesPage() {
                     {profileDisplayName(w)}
                   </Link>
                   <p className="mt-0.5 text-2xs text-gray-500 dark:text-gray-400">
-                    Owner: {w.owner.username}
+                    Assignees: {w.assignees?.length ? w.assignees.map((item) => item.username).join(', ') : w.owner.username}
                     {w.is_archived && ' · archived'}
                   </p>
                   <p className="mt-0.5 text-2xs text-gray-500 dark:text-gray-400">
-                    Manager: {w.manager?.username ?? 'Unassigned'}
+                    Managers: {assignedManagers(w).length
+                      ? assignedManagers(w).map((item) => item.username).join(', ')
+                      : w.manager?.username ?? 'Unassigned'}
+                  </p>
+                  <p className="mt-0.5 text-2xs text-gray-500 dark:text-gray-400">
+                    Bidders: {assignedBidders(w).length
+                      ? assignedBidders(w).map((item) => item.username).join(', ')
+                      : 'Unassigned'}
                   </p>
                   <p className="mt-0.5 text-2xs text-gray-500 dark:text-gray-400">
                     Eligibility checks: {w.profile?.check_job_eligibility === false ? 'Disabled' : 'Enabled'}
@@ -399,15 +414,17 @@ export default function WorkspacesPage() {
                     </Link>
                   </>
                 )}
+                {(admin || (bidderManager && w.can_edit)) && (
+                  <button
+                    type="button"
+                    className="btn-secondary btn-xs"
+                    onClick={() => setAssigningManager(w)}
+                  >
+                    Assign managers
+                  </button>
+                )}
                 {admin && (
                   <>
-                    <button
-                      type="button"
-                      className="btn-secondary btn-xs"
-                      onClick={() => setAssigningManager(w)}
-                    >
-                      Assign manager
-                    </button>
                     <button
                       type="button"
                       className="btn-secondary btn-xs"
@@ -424,13 +441,13 @@ export default function WorkspacesPage() {
                     </button>
                   </>
                 )}
-                {bidderManager && w.manager_user_id === user?.id && (
+                {(admin || (bidderManager && w.can_edit)) && (
                   <button
                     type="button"
                     className="btn-primary btn-xs"
                     onClick={() => setAssigningBidder(w)}
                   >
-                    Choose assignee
+                    Assign bidders
                   </button>
                 )}
               </div>
@@ -439,7 +456,7 @@ export default function WorkspacesPage() {
         </div>
       )}
 
-      {assigningManager && admin && (
+      {assigningManager && (admin || bidderManager) && (
         <ManagerAssignmentModal
           workspace={assigningManager}
           users={users}
@@ -447,12 +464,10 @@ export default function WorkspacesPage() {
           onChanged={load}
         />
       )}
-      {assigningBidder && bidderManager && (
+      {assigningBidder && (admin || bidderManager) && (
         <BidderAssignmentModal
           workspace={assigningBidder}
           users={users}
-          managerId={user?.id ?? ''}
-          managerName={user?.username ?? 'me'}
           onClose={() => setAssigningBidder(null)}
           onChanged={load}
         />
@@ -773,15 +788,15 @@ function ManagerAssignmentModal({
   onChanged: () => Promise<void>;
 }) {
   const toast = useToast();
-  const [managerId, setManagerId] = useState(workspace.manager_user_id ?? '');
+  const [managerIds, setManagerIds] = useState<string[]>(assignedManagers(workspace).map((manager) => manager.id));
   const [busy, setBusy] = useState(false);
   const managers = users.filter((item) => item.role === 'bidder_manager' && item.is_active);
 
   async function save() {
     setBusy(true);
     try {
-      await api.assignWorkspaceManager(workspace.id, managerId || null);
-      toast.success('Profile assigned to bidder manager');
+      await api.assignWorkspaceManagers(workspace.id, managerIds);
+      toast.success('Profile managers saved');
       await onChanged();
       onClose();
     } catch (err) {
@@ -802,18 +817,19 @@ function ManagerAssignmentModal({
         <select
           id="profile-manager"
           className="input"
-          value={managerId}
-          onChange={(event) => setManagerId(event.target.value)}
+          multiple
+          size={Math.min(Math.max(managers.length, 3), 8)}
+          value={managerIds}
+          onChange={(event) => setManagerIds(Array.from(event.currentTarget.selectedOptions, (option) => option.value))}
         >
-          <option value="">Select a bidder manager…</option>
           {managers.map((manager) => (
             <option key={manager.id} value={manager.id}>{manager.username}</option>
           ))}
         </select>
         <div className="mt-5 flex justify-end gap-2">
           <button type="button" className="btn-secondary" onClick={onClose} disabled={busy}>Cancel</button>
-          <button type="button" className="btn-primary" onClick={() => void save()} disabled={busy || !managerId}>
-            {busy ? 'Saving…' : 'Save manager'}
+          <button type="button" className="btn-primary" onClick={() => void save()} disabled={busy || managerIds.length === 0}>
+            {busy ? 'Saving…' : 'Save managers'}
           </button>
         </div>
       </div>
@@ -824,36 +840,24 @@ function ManagerAssignmentModal({
 function BidderAssignmentModal({
   workspace,
   users,
-  managerId,
-  managerName,
   onClose,
   onChanged,
 }: {
   workspace: Workspace;
   users: User[];
-  managerId: string;
-  managerName: string;
   onClose: () => void;
   onChanged: () => Promise<void>;
 }) {
   const toast = useToast();
   const eligibleBidders = users.filter((item) => item.role === 'bidder' && item.is_active);
-  const [bidderId, setBidderId] = useState(
-    workspace.owner_user_id === managerId
-      ? managerId
-      : eligibleBidders.some((item) => item.id === workspace.owner_user_id) ? workspace.owner_user_id : '',
-  );
+  const [bidderIds, setBidderIds] = useState<string[]>(assignedBidders(workspace).map((bidder) => bidder.id));
   const [busy, setBusy] = useState(false);
 
   async function save() {
-    if (!bidderId) return;
     setBusy(true);
     try {
-      await api.assignWorkspaceBidder(workspace.id, bidderId);
-      const bidder = eligibleBidders.find((item) => item.id === bidderId);
-      toast.success(bidderId === managerId
-        ? 'Profile assigned to you'
-        : `Profile assigned to ${bidder?.username ?? 'bidder'}`);
+      await api.assignWorkspaceBidders(workspace.id, bidderIds);
+      toast.success('Profile bidders saved');
       await onChanged();
       onClose();
     } catch (err) {
@@ -874,11 +878,11 @@ function BidderAssignmentModal({
         <select
           id="profile-bidder"
           className="input"
-          value={bidderId}
-          onChange={(event) => setBidderId(event.target.value)}
+          multiple
+          size={Math.min(Math.max(eligibleBidders.length, 3), 8)}
+          value={bidderIds}
+          onChange={(event) => setBidderIds(Array.from(event.currentTarget.selectedOptions, (option) => option.value))}
         >
-          <option value="">Select an assignee…</option>
-          <option value={managerId}>Work on it myself ({managerName})</option>
           {eligibleBidders.map((bidder) => (
             <option key={bidder.id} value={bidder.id}>{bidder.username}</option>
           ))}
@@ -892,9 +896,9 @@ function BidderAssignmentModal({
             type="button"
             className="btn-primary"
             onClick={() => void save()}
-            disabled={busy || !bidderId}
+            disabled={busy || bidderIds.length === 0}
           >
-            {busy ? 'Saving…' : 'Save assignee'}
+            {busy ? 'Saving…' : 'Save bidders'}
           </button>
         </div>
       </div>

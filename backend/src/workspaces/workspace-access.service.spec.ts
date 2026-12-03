@@ -56,7 +56,12 @@ describe('WorkspaceAccessService', () => {
     await expect(service.assertCanEdit(user('root', 'super_admin'), 'w-1')).resolves.toBeUndefined();
     expect(service.visibilityWhere(user('root', 'super_admin'))).toBeNull();
     expect(service.visibilityWhere(user('admin-1', 'admin'))).toEqual({ created_by_user_id: 'admin-1' });
-    expect(service.visibilityWhere(user('bidder-1', 'bidder'))).toEqual({ owner_user_id: 'bidder-1' });
+    expect(service.visibilityWhere(user('bidder-1', 'bidder'))).toEqual({
+      OR: [
+        { owner_user_id: 'bidder-1' },
+        { assignments: { some: { user_id: 'bidder-1' } } },
+      ],
+    });
   });
 
   it('lets a bidder manager view assigned bidder workspaces but not edit them', async () => {
@@ -78,6 +83,8 @@ describe('WorkspaceAccessService', () => {
         { owner_user_id: 'manager-1' },
         { manager_user_id: 'manager-1' },
         { owner: { is: { manager_user_id: 'manager-1' } } },
+        { assignments: { some: { user_id: 'manager-1' } } },
+        { assignments: { some: { user: { manager_user_id: 'manager-1' } } } },
       ],
     });
   });

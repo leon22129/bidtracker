@@ -63,6 +63,13 @@ export interface Workspace {
   created_by_user_id?: string;
   owner: { id: string; username: string; email: string };
   manager?: { id: string; username: string; email: string } | null;
+  assignees: Array<{
+    id: string;
+    username: string;
+    email: string;
+    role: Role;
+    manager_user_id?: string | null;
+  }>;
   is_archived: boolean;
   application_count: number;
   applied_today_by_user: Array<{ user_id: string; username: string; count: number }>;

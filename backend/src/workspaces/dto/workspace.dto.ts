@@ -27,8 +27,18 @@ export class UpdateWorkspaceDto {
   owner_user_id?: string;
 
   @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  owner_user_ids?: string[];
+
+  @IsOptional()
   @IsString()
   manager_user_id?: string | null;
+
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  manager_user_ids?: string[];
 
   @IsOptional()
   @IsBoolean()

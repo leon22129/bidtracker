@@ -26,6 +26,12 @@ export class WorkspaceAccessService {
         created_by_user_id: true,
         is_archived: true,
         owner: { select: { manager_user_id: true } },
+        assignments: {
+          select: {
+            user_id: true,
+            user: { select: { manager_user_id: true } },
+          },
+        },
       },
     });
     if (!workspace) throw new NotFoundException('Workspace not found');
@@ -34,17 +40,29 @@ export class WorkspaceAccessService {
 
   private canEditRecord(
     user: AuthUser,
-    workspace: { owner_user_id: string; created_by_user_id: string | null },
+    workspace: {
+      owner_user_id: string;
+      created_by_user_id: string | null;
+      assignments?: Array<{ user_id: string }>;
+    },
   ): boolean {
+    const assigned = workspace.assignments?.some((assignment) => assignment.user_id === user.id) ?? false;
     return user.role === 'super_admin'
       || (user.role === 'admin' && workspace.created_by_user_id === user.id)
+      || assigned
       || (user.role !== 'admin' && workspace.owner_user_id === user.id);
   }
 
   async assertCanView(user: AuthUser, workspaceId: string): Promise<void> {
     const workspace = await this.workspaceAccessRecord(workspaceId);
+    const assignments = workspace.assignments ?? [];
+    const directlyAssigned = assignments.some((assignment) => assignment.user_id === user.id);
+    const managesAssignedBidder = assignments.some(
+      (assignment) => assignment.user.manager_user_id === user.id,
+    );
     const canViewAssignedBidder = user.role === 'bidder_manager'
-      && (workspace.manager_user_id === user.id || workspace.owner.manager_user_id === user.id);
+      && (directlyAssigned || managesAssignedBidder
+        || workspace.manager_user_id === user.id || workspace.owner.manager_user_id === user.id);
     if (!this.canEditRecord(user, workspace) && !canViewAssignedBidder) {
       throw new NotFoundException('Workspace not found');
     }
@@ -75,10 +93,17 @@ export class WorkspaceAccessService {
           { owner_user_id: user.id },
           { manager_user_id: user.id },
           { owner: { is: { manager_user_id: user.id } } },
+          { assignments: { some: { user_id: user.id } } },
+          { assignments: { some: { user: { manager_user_id: user.id } } } },
         ],
       };
     }
-    return { owner_user_id: user.id };
+    return {
+      OR: [
+        { owner_user_id: user.id },
+        { assignments: { some: { user_id: user.id } } },
+      ],
+    };
   }
 
   /** Workspace ids the user may read. `null` means "no restriction" (super admin). */

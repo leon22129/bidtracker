@@ -103,6 +103,11 @@ async function main() {
         update: {},
         create: { workspace_id: row.id, name },
       });
+      await tx.workspaceAssignment.upsert({
+        where: { workspace_id_user_id: { workspace_id: row.id, user_id: bidder.id } },
+        update: {},
+        create: { workspace_id: row.id, user_id: bidder.id, assigned_by_user_id: admin.id },
+      });
       return row;
     });
     workspaces.push(workspace);

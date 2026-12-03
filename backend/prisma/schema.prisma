@@ -35,6 +35,8 @@ model User {
   ownedWorkspaces          Workspace[]          @relation("WorkspaceOwner")
   managedWorkspaces        Workspace[]          @relation("WorkspaceManager")
   createdWorkspaces        Workspace[]          @relation("WorkspaceCreator")
+  workspaceAssignments     WorkspaceAssignment[] @relation("WorkspaceAssignee")
+  createdWorkspaceAssignments WorkspaceAssignment[] @relation("WorkspaceAssignmentCreator")
   createdUsers             User[]               @relation("UserCreator")
   managedBidders           User[]               @relation("BidderManagerAssignments")
   createdApplications      JobApplication[]     @relation("CreatedBy")
@@ -73,6 +75,7 @@ model Workspace {
   manager             User?                @relation("WorkspaceManager", fields: [manager_user_id], references: [id], onDelete: SetNull)
   creator             User?                @relation("WorkspaceCreator", fields: [created_by_user_id], references: [id], onDelete: SetNull)
   applications        JobApplication[]
+  assignments         WorkspaceAssignment[]
   resumeProfile       ResumeProfile?
   resumeConversations ResumeConversation[]
   generationJobs      GenerationJob[]
@@ -84,6 +87,24 @@ model Workspace {
   @@index([is_archived])
   @@map("workspaces")
   applicationDrafts ApplicationDraft[]
+}
+
+model WorkspaceAssignment {
+  id                  String   @id @default(cuid())
+  workspace_id        String
+  user_id             String
+  assigned_by_user_id String?
+  created_at          DateTime @default(now())
+  updated_at          DateTime @updatedAt
+
+  workspace  Workspace @relation(fields: [workspace_id], references: [id], onDelete: Cascade)
+  user       User      @relation("WorkspaceAssignee", fields: [user_id], references: [id], onDelete: Cascade)
+  assignedBy User?     @relation("WorkspaceAssignmentCreator", fields: [assigned_by_user_id], references: [id], onDelete: SetNull)
+
+  @@unique([workspace_id, user_id])
+  @@index([user_id])
+  @@index([assigned_by_user_id])
+  @@map("workspace_assignments")
 }
 
 // A workspace-owned resume-builder profile. workspace_id is unique, so profiles cannot be shared.

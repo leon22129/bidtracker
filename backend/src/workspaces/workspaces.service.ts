@@ -9,6 +9,14 @@ import { isAdmin } from '../common/policies/application.policy';
 import { ConversationCleanupService } from '../resume/conversation-cleanup.service';
 import { todayUtc } from '../common/utils/date.util';
 
+const assignmentUserSelect = {
+  id: true,
+  username: true,
+  email: true,
+  role: true,
+  manager_user_id: true,
+} as const;
+
 @Injectable()
 export class WorkspacesService {
   constructor(
@@ -29,6 +37,10 @@ export class WorkspacesService {
       include: {
         owner: { select: { id: true, username: true, email: true } },
         manager: { select: { id: true, username: true, email: true } },
+        assignments: {
+          include: { user: { select: assignmentUserSelect } },
+          orderBy: { created_at: 'asc' },
+        },
         _count: { select: { applications: true } },
         resumeProfile: true,
       },
@@ -64,13 +76,12 @@ export class WorkspacesService {
       created_by_user_id: w.created_by_user_id,
       owner: w.owner,
       manager: w.manager,
+      assignees: this.toAssignees(w.assignments),
       is_archived: w.is_archived,
       created_at: w.created_at,
       updated_at: w.updated_at,
       profile: w.resumeProfile ? this.toProfile(w.resumeProfile) : null,
-      can_edit: (!w.is_archived || isAdmin(user.role)) && (user.role === 'super_admin'
-        || (user.role === 'admin' && w.created_by_user_id === user.id)
-        || (user.role !== 'admin' && w.owner_user_id === user.id)),
+      can_edit: (!w.is_archived || isAdmin(user.role)) && this.canEditWorkspace(user, w),
       application_count: w._count.applications,
       applied_today_by_user: todayGroups
         .filter((group) => group.workspace_id === w.id)
@@ -91,6 +102,29 @@ export class WorkspacesService {
     return found;
   }
 
+  private canEditWorkspace(
+    user: AuthUser,
+    workspace: {
+      owner_user_id: string;
+      created_by_user_id: string | null;
+      assignments?: Array<{ user_id: string }>;
+    },
+  ) {
+    return user.role === 'super_admin'
+      || (user.role === 'admin' && workspace.created_by_user_id === user.id)
+      || (workspace.assignments ?? []).some((assignment) => assignment.user_id === user.id)
+      || (user.role !== 'admin' && workspace.owner_user_id === user.id);
+  }
+
+  private toAssignees(assignments: Array<{ user: any }> = []) {
+    return assignments
+      .map((assignment) => assignment.user)
+      .sort((a, b) => {
+        const role = a.role.localeCompare(b.role);
+        return role || a.username.localeCompare(b.username);
+      });
+  }
+
   async create(dto: CreateWorkspaceDto, user: AuthUser) {
     const owner = await this.prisma.user.findUnique({ where: { id: dto.owner_user_id } });
     if (!owner) throw new BadRequestException('Owner user does not exist');
@@ -100,7 +134,7 @@ export class WorkspacesService {
     if (dto.manager_user_id && dto.manager_user_id !== owner.id) {
       throw new BadRequestException('Profile owner and bidder manager must match');
     }
-    const managerUserId = await this.validateManager(owner.id, user);
+    const [managerUserId] = await this.validateAssignees([owner.id], 'bidder_manager', user);
 
     const name = dto.name.trim();
     const clash = await this.prisma.workspace.findUnique({ where: { name } });
@@ -120,11 +154,15 @@ export class WorkspacesService {
         },
       });
       await tx.resumeProfile.create({ data: { workspace_id: workspace.id, name } });
+      await tx.workspaceAssignment.create({
+        data: { workspace_id: workspace.id, user_id: managerUserId, assigned_by_user_id: user.id },
+      });
       return tx.workspace.findUniqueOrThrow({
         where: { id: workspace.id },
         include: {
           owner: { select: { id: true, username: true, email: true } },
           manager: { select: { id: true, username: true, email: true } },
+          assignments: { include: { user: { select: assignmentUserSelect } } },
           resumeProfile: true,
         },
       });
@@ -136,10 +174,10 @@ export class WorkspacesService {
     const workspace = await this.prisma.workspace.findUnique({ where: { id } });
     if (!workspace) throw new NotFoundException('Workspace not found');
 
-    if (dto.owner_user_id !== undefined) {
+    if (dto.owner_user_id !== undefined || dto.owner_user_ids !== undefined) {
       throw new ForbiddenException('Only the assigned bidder manager can choose who works on a profile');
     }
-    if (dto.manager_user_id !== undefined) {
+    if (dto.manager_user_id !== undefined || dto.manager_user_ids !== undefined) {
       throw new ForbiddenException('Use the manager assignment action to assign this profile');
     }
     if (!isAdmin(user.role) && dto.is_archived !== undefined) {
@@ -181,73 +219,111 @@ export class WorkspacesService {
     });
   }
 
-  async assignManager(id: string, managerUserId: string | null, user: AuthUser) {
+  async assignManager(id: string, managerUserIds: string[], user: AuthUser) {
     await this.access.assertCanEdit(user, id, { allowArchived: true });
-    if (!managerUserId) throw new BadRequestException('A bidder manager is required');
-    const validatedManagerId = await this.validateManager(managerUserId, user);
-    return this.prisma.workspace.update({
-      where: { id },
-      data: {
-        manager_user_id: validatedManagerId,
-        // Assigning a profile to a manager returns it to the manager's extension queue.
-        // Once the manager assigns a bidder, owner_user_id changes and the profile leaves that queue.
-        owner_user_id: validatedManagerId,
-      },
-      include: {
-        owner: { select: { id: true, username: true, email: true } },
-        manager: { select: { id: true, username: true, email: true } },
-        resumeProfile: true,
-      },
-    });
+    if (!managerUserIds.length) throw new BadRequestException('At least one bidder manager is required');
+    const validatedManagerIds = await this.validateAssignees(managerUserIds, 'bidder_manager', user);
+    return this.replaceAssignments(id, 'bidder_manager', validatedManagerIds, user);
   }
 
-  async assignBidder(id: string, bidderUserId: string, user: AuthUser) {
-    if (!bidderUserId) throw new BadRequestException('A profile assignee is required');
-    const workspace = await this.prisma.workspace.findFirst({
-      where: {
-        id,
-        manager_user_id: user.id,
-      },
-      select: { id: true },
-    });
-    if (!workspace) throw new NotFoundException('Workspace not found');
+  async assignBidder(id: string, bidderUserIds: string[], user: AuthUser) {
+    if (!bidderUserIds.length) throw new BadRequestException('At least one profile assignee is required');
+    await this.access.assertCanEdit(user, id, { allowArchived: true });
+    const validatedBidderIds = await this.validateAssignees(bidderUserIds, 'bidder', user);
+    return this.replaceAssignments(id, 'bidder', validatedBidderIds, user);
+  }
 
-    const bidder = bidderUserId === user.id
-      ? { id: user.id }
-      : await this.prisma.user.findFirst({
-        where: {
-          id: bidderUserId,
-          role: 'bidder',
-          is_active: true,
-          manager_user_id: user.id,
-        },
+  private async replaceAssignments(id: string, role: 'bidder_manager' | 'bidder', userIds: string[], user: AuthUser) {
+    return this.prisma.$transaction(async (tx) => {
+      const existing = await tx.workspaceAssignment.findMany({
+        where: { workspace_id: id, user: { role } },
         select: { id: true },
       });
-    if (!bidder) throw new BadRequestException('Bidder must be an active bidder allocated to you');
+      if (existing.length) {
+        await tx.workspaceAssignment.deleteMany({ where: { id: { in: existing.map((assignment) => assignment.id) } } });
+      }
+      if (userIds.length) {
+        await tx.workspaceAssignment.createMany({
+          data: userIds.map((userId) => ({
+            workspace_id: id,
+            user_id: userId,
+            assigned_by_user_id: user.id,
+          })),
+          skipDuplicates: true,
+        });
+      }
 
-    return this.prisma.workspace.update({
-      where: { id },
-      data: { owner_user_id: bidder.id },
-      include: {
-        owner: { select: { id: true, username: true, email: true } },
-        manager: { select: { id: true, username: true, email: true } },
-        resumeProfile: true,
-      },
+      const workspace = await tx.workspace.findUniqueOrThrow({
+        where: { id },
+        include: { assignments: { include: { user: { select: { id: true, role: true } } } } },
+      });
+      const managerIds = workspace.assignments
+        .filter((assignment) => assignment.user.role === 'bidder_manager')
+        .map((assignment) => assignment.user.id);
+      const bidderIds = workspace.assignments
+        .filter((assignment) => assignment.user.role === 'bidder')
+        .map((assignment) => assignment.user.id);
+      const fallbackOwnerId = bidderIds[0] ?? managerIds[0] ?? workspace.owner_user_id;
+
+      return tx.workspace.update({
+        where: { id },
+        data: {
+          manager_user_id: managerIds[0] ?? null,
+          owner_user_id: fallbackOwnerId,
+        },
+        include: {
+          owner: { select: { id: true, username: true, email: true } },
+          manager: { select: { id: true, username: true, email: true } },
+          assignments: { include: { user: { select: assignmentUserSelect } } },
+          resumeProfile: true,
+        },
+      });
     });
   }
 
-  private async validateManager(managerUserId: string, user: AuthUser): Promise<string> {
-    const manager = await this.prisma.user.findFirst({
+  private async validateAssignees(
+    userIds: string[],
+    role: 'bidder_manager' | 'bidder',
+    user: AuthUser,
+  ): Promise<string[]> {
+    const uniqueIds = [...new Set(userIds.map((id) => id.trim()).filter(Boolean))];
+    if (!uniqueIds.length) return [];
+    const currentUser = user.role === 'bidder_manager'
+      ? await this.prisma.user.findUnique({ where: { id: user.id }, select: { created_by_user_id: true } })
+      : null;
+    const users = await this.prisma.user.findMany({
       where: {
-        id: managerUserId,
-        role: 'bidder_manager',
+        id: { in: uniqueIds },
+        role,
         is_active: true,
-        ...(user.role === 'admin' ? { created_by_user_id: user.id } : {}),
+        ...(user.role === 'admin'
+          ? role === 'bidder'
+            ? {
+                OR: [
+                  { created_by_user_id: user.id },
+                  { manager: { is: { created_by_user_id: user.id } } },
+                ],
+              }
+            : { created_by_user_id: user.id }
+          : {}),
+        ...(user.role === 'bidder_manager'
+          ? role === 'bidder'
+            ? { manager_user_id: user.id }
+            : currentUser?.created_by_user_id
+              ? { created_by_user_id: currentUser.created_by_user_id }
+              : { id: user.id }
+          : {}),
       },
       select: { id: true },
     });
-    if (!manager) throw new BadRequestException('Manager must be an active bidder manager in your account');
-    return manager.id;
+    if (users.length !== uniqueIds.length) {
+      throw new BadRequestException(
+        role === 'bidder'
+          ? 'Bidders must be active and allocated to this account'
+          : 'Managers must be active bidder managers in this account',
+      );
+    }
+    return uniqueIds;
   }
 
   async listProfiles(user: AuthUser) {
@@ -259,8 +335,10 @@ export class WorkspacesService {
           is_archived: false,
           ...(user.role === 'bidder_manager'
             ? {
-              owner_user_id: user.id,
-              manager_user_id: user.id,
+              OR: [
+                { assignments: { some: { user_id: user.id } } },
+                { owner_user_id: user.id, manager_user_id: user.id },
+              ],
             }
             : workspaceIds ? { id: { in: workspaceIds } } : {}),
         },

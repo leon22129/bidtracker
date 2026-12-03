@@ -46,24 +46,31 @@ export class WorkspacesController {
   }
 
   @Patch(':id/manager')
-  @Roles('admin', 'super_admin')
+  @Roles('admin', 'super_admin', 'bidder_manager')
   assignManager(
     @Param('id') id: string,
     @Body() dto: UpdateWorkspaceDto,
     @CurrentUser() user: AuthUser,
   ) {
-    return this.workspaces.assignManager(id, dto.manager_user_id ?? null, user);
+    return this.workspaces.assignManager(
+      id,
+      dto.manager_user_ids ?? (dto.manager_user_id ? [dto.manager_user_id] : []),
+      user,
+    );
   }
 
   @Patch(':id/bidder')
-  @Roles('bidder_manager')
+  @Roles('admin', 'super_admin', 'bidder_manager')
   assignBidder(
     @Param('id') id: string,
     @Body() dto: UpdateWorkspaceDto,
     @CurrentUser() user: AuthUser,
   ) {
-    if (!dto.owner_user_id) return this.workspaces.assignBidder(id, '', user);
-    return this.workspaces.assignBidder(id, dto.owner_user_id, user);
+    return this.workspaces.assignBidder(
+      id,
+      dto.owner_user_ids ?? (dto.owner_user_id ? [dto.owner_user_id] : []),
+      user,
+    );
   }
 
   @Patch(':id')

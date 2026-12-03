@@ -273,13 +273,29 @@ describe('WorkspacesService', () => {
     })).rejects.toThrow('Admins must assign new profiles to a bidder manager');
   });
 
-  it('lets a manager assign only one of their active bidders to an allocated profile', async () => {
+  it('lets a manager assign multiple active bidders to an allocated profile', async () => {
     const localPrisma = {
+      $transaction: jest.fn(async (action) => action(localPrisma)),
       workspace: {
-        findFirst: jest.fn().mockResolvedValue({ id: 'workspace-1' }),
+        findUniqueOrThrow: jest.fn().mockResolvedValue({
+          id: 'workspace-1', owner_user_id: 'manager-1',
+          assignments: [
+            { user: { id: 'manager-1', role: 'bidder_manager' } },
+            { user: { id: 'bidder-1', role: 'bidder' } },
+            { user: { id: 'bidder-2', role: 'bidder' } },
+          ],
+        }),
         update: jest.fn().mockResolvedValue({ id: 'workspace-1', owner_user_id: 'bidder-1' }),
       },
-      user: { findFirst: jest.fn().mockResolvedValue({ id: 'bidder-1' }) },
+      workspaceAssignment: {
+        findMany: jest.fn().mockResolvedValue([]),
+        deleteMany: jest.fn(),
+        createMany: jest.fn(),
+      },
+      user: {
+        findUnique: jest.fn().mockResolvedValue({ created_by_user_id: 'admin-1' }),
+        findMany: jest.fn().mockResolvedValue([{ id: 'bidder-1' }, { id: 'bidder-2' }]),
+      },
     };
     const service = new WorkspacesService(
       localPrisma as never, access as never, conversationCleanup as never,
@@ -288,27 +304,41 @@ describe('WorkspacesService', () => {
       id: 'manager-1', username: 'manager', email: 'manager@example.com', role: 'bidder_manager' as const,
     };
 
-    await expect(service.assignBidder('workspace-1', 'bidder-1', manager))
+    await expect(service.assignBidder('workspace-1', ['bidder-1', 'bidder-2'], manager))
       .resolves.toMatchObject({ owner_user_id: 'bidder-1' });
-    expect(localPrisma.workspace.findFirst).toHaveBeenCalledWith({
-      where: { id: 'workspace-1', manager_user_id: manager.id },
-      select: { id: true },
-    });
-    expect(localPrisma.user.findFirst).toHaveBeenCalledWith({
+    expect(localPrisma.user.findMany).toHaveBeenCalledWith(expect.objectContaining({
       where: {
-        id: 'bidder-1', role: 'bidder', is_active: true, manager_user_id: manager.id,
+        id: { in: ['bidder-1', 'bidder-2'] }, role: 'bidder', is_active: true, manager_user_id: manager.id,
       },
-      select: { id: true },
-    });
+    }));
+    expect(localPrisma.workspaceAssignment.createMany).toHaveBeenCalledWith(expect.objectContaining({
+      data: [
+        { workspace_id: 'workspace-1', user_id: 'bidder-1', assigned_by_user_id: manager.id },
+        { workspace_id: 'workspace-1', user_id: 'bidder-2', assigned_by_user_id: manager.id },
+      ],
+      skipDuplicates: true,
+    }));
   });
 
-  it('lets a manager reclaim a profile to work on it themselves', async () => {
+  it('lets a manager keep themselves assigned to work on a profile', async () => {
     const localPrisma = {
+      $transaction: jest.fn(async (action) => action(localPrisma)),
       workspace: {
-        findFirst: jest.fn().mockResolvedValue({ id: 'workspace-1' }),
+        findUniqueOrThrow: jest.fn().mockResolvedValue({
+          id: 'workspace-1', owner_user_id: 'bidder-1',
+          assignments: [{ user: { id: 'manager-1', role: 'bidder_manager' } }],
+        }),
         update: jest.fn().mockResolvedValue({ id: 'workspace-1', owner_user_id: 'manager-1' }),
       },
-      user: { findFirst: jest.fn() },
+      workspaceAssignment: {
+        findMany: jest.fn().mockResolvedValue([]),
+        deleteMany: jest.fn(),
+        createMany: jest.fn(),
+      },
+      user: {
+        findUnique: jest.fn().mockResolvedValue({ created_by_user_id: 'admin-1' }),
+        findMany: jest.fn().mockResolvedValue([{ id: 'manager-1' }]),
+      },
     };
     const service = new WorkspacesService(
       localPrisma as never, access as never, conversationCleanup as never,
@@ -317,11 +347,13 @@ describe('WorkspacesService', () => {
       id: 'manager-1', username: 'manager', email: 'manager@example.com', role: 'bidder_manager' as const,
     };
 
-    await expect(service.assignBidder('workspace-1', manager.id, manager))
+    await expect(service.assignManager('workspace-1', [manager.id], manager))
       .resolves.toMatchObject({ owner_user_id: manager.id });
-    expect(localPrisma.user.findFirst).not.toHaveBeenCalled();
+    expect(localPrisma.user.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ created_by_user_id: 'admin-1', role: 'bidder_manager' }),
+    }));
     expect(localPrisma.workspace.update).toHaveBeenCalledWith(expect.objectContaining({
-      data: { owner_user_id: manager.id },
+      data: { manager_user_id: manager.id, owner_user_id: manager.id },
     }));
   });
 
@@ -343,18 +375,33 @@ describe('WorkspacesService', () => {
       where: {
         workspace: {
           is_archived: false,
-          owner_user_id: manager.id,
-          manager_user_id: manager.id,
+          OR: [
+            { assignments: { some: { user_id: manager.id } } },
+            { owner_user_id: manager.id, manager_user_id: manager.id },
+          ],
         },
       },
     }));
   });
 
-  it('moves an admin-assigned profile into the manager extension queue', async () => {
+  it('stores multiple admin-assigned managers and maintains legacy columns', async () => {
     const localPrisma = {
-      user: { findFirst: jest.fn().mockResolvedValue({ id: 'manager-1' }) },
+      $transaction: jest.fn(async (action) => action(localPrisma)),
+      user: { findMany: jest.fn().mockResolvedValue([{ id: 'manager-1' }, { id: 'manager-2' }]) },
+      workspaceAssignment: {
+        findMany: jest.fn().mockResolvedValue([]),
+        deleteMany: jest.fn(),
+        createMany: jest.fn(),
+      },
       workspace: { update: jest.fn().mockResolvedValue({
         id: 'workspace-1', manager_user_id: 'manager-1', owner_user_id: 'manager-1',
+      }),
+      findUniqueOrThrow: jest.fn().mockResolvedValue({
+        id: 'workspace-1', owner_user_id: 'manager-1',
+        assignments: [
+          { user: { id: 'manager-1', role: 'bidder_manager' } },
+          { user: { id: 'manager-2', role: 'bidder_manager' } },
+        ],
       }) },
     };
     const service = new WorkspacesService(
@@ -364,11 +411,18 @@ describe('WorkspacesService', () => {
       id: 'admin-1', username: 'admin', email: 'admin@example.com', role: 'admin' as const,
     };
 
-    await service.assignManager('workspace-1', 'manager-1', admin);
+    await service.assignManager('workspace-1', ['manager-1', 'manager-2'], admin);
 
     expect(localPrisma.workspace.update).toHaveBeenCalledWith(expect.objectContaining({
       where: { id: 'workspace-1' },
       data: { manager_user_id: 'manager-1', owner_user_id: 'manager-1' },
+    }));
+    expect(localPrisma.workspaceAssignment.createMany).toHaveBeenCalledWith(expect.objectContaining({
+      data: [
+        { workspace_id: 'workspace-1', user_id: 'manager-1', assigned_by_user_id: 'admin-1' },
+        { workspace_id: 'workspace-1', user_id: 'manager-2', assigned_by_user_id: 'admin-1' },
+      ],
+      skipDuplicates: true,
     }));
   });
 });

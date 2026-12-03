@@ -181,6 +181,7 @@ export const api = {
     data: Partial<{
       name: string; owner_user_id: string; is_archived: boolean;
       profile_name: string; career_path: string; full_name: string;
+      owner_user_ids: string[]; manager_user_ids: string[];
       first_name: string; middle_name: string; last_name: string;
       title: string; email: string;
       phone: string; location: string; country: string; linkedin: string;
@@ -202,9 +203,17 @@ export const api = {
     request<Workspace>(`/workspaces/${id}/manager`, {
       method: 'PATCH', body: JSON.stringify({ manager_user_id: managerUserId }),
     }),
+  assignWorkspaceManagers: (id: string, managerUserIds: string[]) =>
+    request<Workspace>(`/workspaces/${id}/manager`, {
+      method: 'PATCH', body: JSON.stringify({ manager_user_ids: managerUserIds }),
+    }),
   assignWorkspaceBidder: (id: string, ownerUserId: string) =>
     request<Workspace>(`/workspaces/${id}/bidder`, {
       method: 'PATCH', body: JSON.stringify({ owner_user_id: ownerUserId }),
+    }),
+  assignWorkspaceBidders: (id: string, ownerUserIds: string[]) =>
+    request<Workspace>(`/workspaces/${id}/bidder`, {
+      method: 'PATCH', body: JSON.stringify({ owner_user_ids: ownerUserIds }),
     }),
   deleteWorkspace: (id: string) =>
     request<{ success: boolean; deleted_applications: number }>(`/workspaces/${id}`, {

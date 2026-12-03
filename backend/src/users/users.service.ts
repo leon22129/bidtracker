@@ -1,6 +1,7 @@
 import {
   BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException,
 } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { hashPassword } from '../auth/auth.service';
 import { CreateUserDto, ResetPasswordDto, UpdateUserDto } from './dto/user.dto';
@@ -30,8 +31,23 @@ export class UsersService {
   ) {}
 
   async findAll(actingUser: AuthUser) {
+    let where: Prisma.UserWhereInput | undefined = this.visibilityWhere(actingUser);
+    if (actingUser.role === 'bidder_manager') {
+      const manager = await this.prisma.user.findUnique({
+        where: { id: actingUser.id },
+        select: { created_by_user_id: true },
+      });
+      where = {
+        OR: [
+          { role: 'bidder', manager_user_id: actingUser.id },
+          manager?.created_by_user_id
+            ? { role: 'bidder_manager', created_by_user_id: manager.created_by_user_id }
+            : { role: 'bidder_manager', id: actingUser.id },
+        ],
+      };
+    }
     const users = await this.prisma.user.findMany({
-      where: this.visibilityWhere(actingUser),
+      where,
       select: {
         ...PUBLIC_SELECT,
         _count: { select: { ownedWorkspaces: true, managedBidders: true } },
